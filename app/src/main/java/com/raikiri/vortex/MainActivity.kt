@@ -1,52 +1,22 @@
 package com.raikiri.vortex
 
 import android.app.Activity
-import android.app.ActivityManager
-import android.content.ComponentName
-import android.content.Intent
-import android.content.IntentFilter
-import android.content.ServiceConnection
+import android.content.*
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.LinearGradient
-import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.Shader
-import android.graphics.Typeface
+import android.graphics.*
 import android.graphics.drawable.GradientDrawable
-import android.net.Uri
-import android.os.BatteryManager
-import android.os.Build
-import android.os.Bundle
-import android.os.IBinder
-import android.view.Gravity
-import android.view.View
-import android.view.ViewGroup
-import android.view.ViewOutlineProvider
-import android.widget.ArrayAdapter
-import android.widget.Button
-import android.widget.FrameLayout
-import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.Spinner
-import android.widget.TextView
+import android.os.*
+import android.view.*
+import android.widget.*
 import rikka.shizuku.Shizuku
 import java.io.File
-import java.io.FileOutputStream
-import java.util.Locale
 
 class MainActivity : Activity() {
 
-    companion object {
-        private const val REQ_PICK_IMAGE = 2002
-        private const val CUSTOM_IMG_NAME = "capa_custom.jpg"
-        private const val PREF_NAME = "raikiri_prefs"
-        private const val KEY_USE_BG = "use_as_bg"
-    }
+    private val REQ_IMG = 2002
+    private val IMG_FILE = "capa_custom.jpg"
+    private val PREFS = "raikiri_prefs"
+    private val KEY_BG = "use_as_bg"
 
     private var shellService: IShellService? = null
     private lateinit var txtStatus: TextView
@@ -58,7 +28,6 @@ class MainActivity : Activity() {
     private lateinit var gameSpinner: Spinner
     private lateinit var btnRes75: Button
     private lateinit var btnRes60: Button
-
     private lateinit var imgBanner: ImageView
     private lateinit var imgAppBg: ImageView
     private lateinit var bgScrim: View
@@ -67,7 +36,6 @@ class MainActivity : Activity() {
 
     private val appPackages = mutableListOf<String>()
     private val appLabels = mutableListOf<String>()
-
     private var maxHz = 60f
     private var physW = 1080
     private var physH = 2400
@@ -77,54 +45,28 @@ class MainActivity : Activity() {
     private var curDpi = 420
 
     private val userServiceArgs by lazy {
-        Shizuku.UserServiceArgs(
-            ComponentName(packageName, ShellUserService::class.java.name)
-        )
-            .daemon(false)
-            .processNameSuffix("shell_service")
-            .debuggable(false)
-            .version(1)
+        Shizuku.UserServiceArgs(ComponentName(packageName, ShellUserService::class.java.name))
+            .daemon(false).processNameSuffix("shell_service").debuggable(false).version(1)
     }
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             shellService = IShellService.Stub.asInterface(binder)
-            runOnUiThread {
-                updateStatusUI()
-                log("✅ Shizuku conectado! Lendo tela real...")
-            }
+            runOnUiThread { updateStatusUI(); log("✅ Shizuku conectado!") }
             refreshDisplayFromShell()
         }
-
         override fun onServiceDisconnected(name: ComponentName?) {
             shellService = null
-            runOnUiThread {
-                updateStatusUI()
-                log("⚠️ Serviço Shizuku desconectado.")
-            }
+            runOnUiThread { updateStatusUI(); log("⚠️ Shizuku desconectado.") }
         }
     }
 
-    private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
-        runOnUiThread {
-            checkAndBind()
-            updateStatusUI()
-        }
-    }
-
-    private val binderDeadListener = Shizuku.OnBinderDeadListener {
-        shellService = null
-        runOnUiThread { updateStatusUI() }
-    }
-
-    private val permissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
-        if (requestCode == 1001) {
-            if (grantResult == PackageManager.PERMISSION_GRANTED) {
-                log("✅ Permissão do Shizuku concedida!")
-                checkAndBind()
-            } else {
-                log("❌ Permissão do Shizuku negada.")
-            }
+    private val binderListener = Shizuku.OnBinderReceivedListener { runOnUiThread { checkAndBind(); updateStatusUI() } }
+    private val deadListener = Shizuku.OnBinderDeadListener { shellService = null; runOnUiThread { updateStatusUI() } }
+    private val permListener = Shizuku.OnRequestPermissionResultListener { code, res ->
+        if (code == 1001) {
+            if (res == PackageManager.PERMISSION_GRANTED) { log("✅ Permissão concedida!"); checkAndBind() }
+            else log("❌ Permissão negada.")
             updateStatusUI()
         }
     }
@@ -133,418 +75,249 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.statusBarColor = Color.parseColor("#070B14")
         window.navigationBarColor = Color.parseColor("#070B14")
-
         detectInitialDisplay()
         buildUI()
         loadInstalledGames()
-        applyCustomOrDefaultBanner()
-
-        Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
-        Shizuku.addBinderDeadListener(binderDeadListener)
-        Shizuku.addRequestPermissionResultListener(permissionListener)
-
+        applyBanner()
+        Shizuku.addBinderReceivedListenerSticky(binderListener)
+        Shizuku.addBinderDeadListener(deadListener)
+        Shizuku.addRequestPermissionResultListener(permListener)
         checkAndBind()
         updateStatusUI()
     }
 
-    override fun onResume() {
-        super.onResume()
-        updateScreenLabels()
-    }
+    override fun onResume() { super.onResume(); updateLabels() }
 
     override fun onDestroy() {
         super.onDestroy()
-        Shizuku.removeBinderReceivedListener(binderReceivedListener)
-        Shizuku.removeBinderDeadListener(binderDeadListener)
-        Shizuku.removeRequestPermissionResultListener(permissionListener)
-        try {
-            Shizuku.unbindUserService(userServiceArgs, serviceConnection, true)
-        } catch (_: Throwable) {
-        }
+        Shizuku.removeBinderReceivedListener(binderListener)
+        Shizuku.removeBinderDeadListener(deadListener)
+        Shizuku.removeRequestPermissionResultListener(permListener)
+        try { Shizuku.unbindUserService(userServiceArgs, serviceConnection, true) } catch (_: Throwable) {}
     }
 
     @Suppress("DEPRECATION")
-    private fun openGalleryPicker() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "image/*"
-        }
-        try {
-            startActivityForResult(intent, REQ_PICK_IMAGE)
-        } catch (e: Throwable) {
-            log("⚠️ Não foi possível abrir a galeria: ${e.message}")
-        }
+    private fun openGallery() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "image/*" }
+        try { startActivityForResult(i, REQ_IMG) } catch (e: Throwable) { log("⚠️ Erro galeria: ${e.message}") }
     }
 
     @Suppress("DEPRECATION")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_PICK_IMAGE && resultCode == RESULT_OK) {
-            data?.data?.let { saveSelectedPhoto(it) }
+    override fun onActivityResult(req: Int, res: Int, data: Intent?) {
+        super.onActivityResult(req, res, data)
+        if (req == REQ_IMG && res == RESULT_OK) {
+            data?.data?.let { uri ->
+                try {
+                    if (saveResizedPhoto(this, uri, IMG_FILE)) {
+                        applyBanner(); log("🖼️ Foto aplicada na tela inicial!")
+                    }
+                } catch (e: Throwable) { log("⚠️ Erro foto: ${e.message}") }
+            }
         }
     }
 
-    private fun saveSelectedPhoto(uri: Uri) {
-        try {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            contentResolver.openInputStream(uri)?.use {
-                BitmapFactory.decodeStream(it, null, bounds)
-            }
-            var sample = 1
-            while (bounds.outWidth / sample > 1280 || bounds.outHeight / sample > 1280) {
-                sample *= 2
-            }
-            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-            val bmp = contentResolver.openInputStream(uri)?.use {
-                BitmapFactory.decodeStream(it, null, opts)
-            } ?: return
-
-            val outFile = File(filesDir, CUSTOM_IMG_NAME)
-            FileOutputStream(outFile).use { fos ->
-                bmp.compress(Bitmap.CompressFormat.JPEG, 90, fos)
-            }
-            applyCustomOrDefaultBanner()
-            log("🖼️ Foto aplicada na tela inicial!")
-        } catch (e: Throwable) {
-            log("⚠️ Erro ao salvar foto: ${e.message}")
-        }
-    }
-
-    private fun createDefaultGamerBanner(): Bitmap {
-        val w = 960
-        val h = 420
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-
-        val bgPaint = Paint().apply {
-            shader = LinearGradient(
-                0f, 0f, w.toFloat(), h.toFloat(),
-                intArrayOf(
-                    Color.parseColor("#090E23"),
-                    Color.parseColor("#131D3B"),
-                    Color.parseColor("#062B2D")
-                ),
-                null,
-                Shader.TileMode.CLAMP
-            )
-        }
-        c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), bgPaint)
-
-        val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(45, 0, 229, 255)
-            strokeWidth = 3f
-            style = Paint.Style.STROKE
-        }
-        for (x in -200..w + 200 step 70) {
-            c.drawLine(x.toFloat(), h.toFloat(), (x + 190).toFloat(), 0f, gridPaint)
-        }
-
-        val cx = 755f
-        val cy = 190f
-        val r = 115f
-        val hex = Path().apply {
-            moveTo(cx, cy - r)
-            lineTo(cx + r * 0.87f, cy - r * 0.5f)
-            lineTo(cx + r * 0.87f, cy + r * 0.5f)
-            lineTo(cx, cy + r)
-            lineTo(cx - r * 0.87f, cy + r * 0.5f)
-            lineTo(cx - r * 0.87f, cy - r * 0.5f)
-            close()
-        }
-        c.drawPath(hex, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(170, 10, 18, 36)
-            style = Paint.Style.FILL
-        })
-        c.drawPath(hex, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#00E5FF")
-            strokeWidth = 8f
-            style = Paint.Style.STROKE
-        })
-
-        val rvPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#00FF9D")
-            textSize = 94f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD_ITALIC)
-            textAlign = Paint.Align.CENTER
-        }
-        c.drawText("RV", cx, cy + 34f, rvPaint)
-
-        return bmp
-    }
-
-    private fun applyCustomOrDefaultBanner() {
-        val customFile = File(filesDir, CUSTOM_IMG_NAME)
-        val hasCustom = customFile.exists()
-        val bmp = if (hasCustom) {
-            BitmapFactory.decodeFile(customFile.absolutePath) ?: createDefaultGamerBanner()
-        } else {
-            createDefaultGamerBanner()
-        }
-
+    private fun applyBanner() {
+        val f = File(filesDir, IMG_FILE)
+        val custom = f.exists()
+        val bmp = if (custom) BitmapFactory.decodeFile(f.absolutePath) ?: createDefaultGamerBanner() else createDefaultGamerBanner()
         imgBanner.setImageBitmap(bmp)
-        btnResetPhoto.visibility = if (hasCustom) View.VISIBLE else View.GONE
-
-        val prefs = getSharedPreferences(PREF_NAME, MODE_PRIVATE)
-        val useAsBg = prefs.getBoolean(KEY_USE_BG, false)
-        if (useAsBg) {
-            imgAppBg.setImageBitmap(bmp)
-            imgAppBg.visibility = View.VISIBLE
-            bgScrim.visibility = View.VISIBLE
-            btnToggleBg.text = "🌄 Fundo: ON"
-        } else {
-            imgAppBg.visibility = View.GONE
-            bgScrim.visibility = View.GONE
-            btnToggleBg.text = "🌄 Fundo: OFF"
-        }
+        btnResetPhoto.visibility = if (custom) View.VISIBLE else View.GONE
+        val useBg = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(KEY_BG, false)
+        imgAppBg.setImageBitmap(if (useBg) bmp else null)
+        imgAppBg.visibility = if (useBg) View.VISIBLE else View.GONE
+        bgScrim.visibility = if (useBg) View.VISIBLE else View.GONE
+        btnToggleBg.text = if (useBg) "🌄 Fundo: ON" else "🌄 Fundo: OFF"
     }
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
-
-    private fun cardDrawable(bgHex: String, strokeHex: String): GradientDrawable {
-        return GradientDrawable().apply {
-            setColor(Color.parseColor(bgHex))
-            cornerRadius = dp(16).toFloat()
-            setStroke(dp(1), Color.parseColor(strokeHex))
-        }
-    }
-
-    private fun buttonDrawable(bgHex: String): GradientDrawable {
-        return GradientDrawable().apply {
-            setColor(Color.parseColor(bgHex))
-            cornerRadius = dp(12).toFloat()
-        }
-    }
-
-    private fun pillDrawable(bgHex: String, strokeHex: String): GradientDrawable {
-        return GradientDrawable().apply {
-            setColor(Color.parseColor(bgHex))
-            cornerRadius = dp(20).toFloat()
-            setStroke(dp(1), Color.parseColor(strokeHex))
-        }
-    }
+    @Suppress("DEPRECATION")
+    private fun getDisp(): Display? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else windowManager.defaultDisplay
 
     private fun detectInitialDisplay() {
-        @Suppress("DEPRECATION")
-        val disp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else windowManager.defaultDisplay
-        val modes = disp?.supportedModes ?: emptyArray()
-        maxHz = modes.maxOfOrNull { it.refreshRate } ?: 60f
-        val mode = disp?.mode
-        if (mode != null) {
-            physW = mode.physicalWidth
-            physH = mode.physicalHeight
-            curW = physW
-            curH = physH
-        }
-        physDpi = resources.displayMetrics.densityDpi
-        curDpi = physDpi
+        val d = getDisp()
+        maxHz = d?.supportedModes?.maxOfOrNull { it.refreshRate } ?: 60f
+        d?.mode?.let { physW = it.physicalWidth; physH = it.physicalHeight; curW = physW; curH = physH }
+        physDpi = resources.displayMetrics.densityDpi; curDpi = physDpi
     }
 
     private fun refreshDisplayFromShell() {
         val svc = shellService ?: return
         Thread {
             try {
-                val sizeOut = svc.exec("wm size")
-                val densOut = svc.exec("wm density")
-
-                Regex("Physical size:\\s*(\\d+)x(\\d+)").find(sizeOut)?.let {
-                    physW = it.groupValues[1].toInt()
-                    physH = it.groupValues[2].toInt()
-                }
-                val ovSize = Regex("Override size:\\s*(\\d+)x(\\d+)").find(sizeOut)
-                if (ovSize != null) {
-                    curW = ovSize.groupValues[1].toInt()
-                    curH = ovSize.groupValues[2].toInt()
-                } else {
-                    curW = physW
-                    curH = physH
-                }
-
-                Regex("Physical density:\\s*(\\d+)").find(densOut)?.let {
-                    physDpi = it.groupValues[1].toInt()
-                }
-                val ovDens = Regex("Override density:\\s*(\\d+)").find(densOut)
-                curDpi = ovDens?.groupValues?.get(1)?.toInt() ?: physDpi
-
-                runOnUiThread { updateScreenLabels() }
-            } catch (_: Throwable) {
-            }
+                val s = svc.exec("wm size"); val d = svc.exec("wm density")
+                Regex("Physical size:\\s*(\\d+)x(\\d+)").find(s)?.let { physW = it.groupValues[1].toInt(); physH = it.groupValues[2].toInt() }
+                val os = Regex("Override size:\\s*(\\d+)x(\\d+)").find(s)
+                if (os != null) { curW = os.groupValues[1].toInt(); curH = os.groupValues[2].toInt() } else { curW = physW; curH = physH }
+                Regex("Physical density:\\s*(\\d+)").find(d)?.let { physDpi = it.groupValues[1].toInt() }
+                curDpi = Regex("Override density:\\s*(\\d+)").find(d)?.groupValues?.get(1)?.toInt() ?: physDpi
+                runOnUiThread { updateLabels() }
+            } catch (_: Throwable) {}
         }.start()
     }
 
-    private fun calcScaledRes(scale: Float): Triple<Int, Int, Int> {
-        val rawW = ((physW * scale).toInt() / 2) * 2
-        val targetW = maxOf(480, rawW)
-        val ratio = targetW.toFloat() / physW.toFloat()
-        val targetH = ((physH * ratio).toInt() / 2) * 2
-        val targetDpi = maxOf(160, (physDpi * ratio).toInt())
-        return Triple(targetW, targetH, targetDpi)
+    private fun calcRes(scale: Float): Triple<Int, Int, Int> {
+        val w = maxOf(480, ((physW * scale).toInt() / 2) * 2)
+        val r = w.toFloat() / physW.toFloat()
+        return Triple(w, ((physH * r).toInt() / 2) * 2, maxOf(160, (physDpi * r).toInt()))
     }
 
-    private fun getCurrentHz(): Int {
-        @Suppress("DEPRECATION")
-        val disp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else windowManager.defaultDisplay
-        return disp?.mode?.refreshRate?.toInt() ?: 60
-    }
-
-    private fun getRamText(): String {
-        return try {
-            val am = getSystemService(ACTIVITY_SERVICE) as ActivityManager
-            val mi = ActivityManager.MemoryInfo()
-            am.getMemoryInfo(mi)
-            val free = mi.availMem / (1024.0 * 1024.0 * 1024.0)
-            val total = mi.totalMem / (1024.0 * 1024.0 * 1024.0)
-            String.format(Locale.US, "%.1f/%.1fGB", free, total)
-        } catch (_: Throwable) {
-            "--"
-        }
-    }
-
-    private fun getBatteryText(): String {
-        return try {
-            val intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-            val tempTenths = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
-            val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-            String.format(Locale.US, "%.1f°C • %d%%", tempTenths / 10.0, level)
-        } catch (_: Throwable) {
-            "--°C"
-        }
-    }
-
-    private fun updateScreenLabels() {
-        val curHz = getCurrentHz()
+    private fun updateLabels() {
+        val curHz = getDisp()?.mode?.refreshRate?.toInt() ?: 60
         txtScreenInfo.text = "📐 ${curW}x${curH} (${curDpi} dpi)  •  ⚡ ${curHz}Hz / Máx ${maxHz.toInt()}Hz"
-        txtTelemetry.text = "🌡️ ${getBatteryText()}  •  🧠 RAM livre: ${getRamText()}"
-        val (w75, h75, d75) = calcScaledRes(0.75f)
-        val (w60, h60, d60) = calcScaledRes(0.60f)
+        txtTelemetry.text = "🌡️ ${readBatteryText(this)}  •  🧠 RAM livre: ${readRamText(this)}"
+        val (w75, h75, d75) = calcRes(0.75f); val (w60, h60, d60) = calcRes(0.60f)
         btnRes75.text = "🎯 Tela 75% (${w75}x${h75} • ${d75} dpi)"
         btnRes60.text = "🔥 Tela 60% Ultra FPS (${w60}x${h60} • ${d60} dpi)"
     }
 
     private fun buildUI() {
-        val rootContainer = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#070B14"))
-        }
-
-        imgAppBg = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
-            visibility = View.GONE
-        }
-        bgScrim = View(this).apply {
-            setBackgroundColor(Color.parseColor("#CC070B14"))
-            visibility = View.GONE
-        }
-        rootContainer.addView(imgAppBg, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.MATCH_PARENT
-        ))
-        rootContainer.addView(bgScrim, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.MATCH_PARENT
-        ))
+        val container = FrameLayout(this).apply { setBackgroundColor(Color.parseColor("#070B14")) }
+        val mp = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        imgAppBg = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; visibility = View.GONE }
+        bgScrim = View(this).apply { setBackgroundColor(Color.parseColor("#CC070B14")); visibility = View.GONE }
+        container.addView(imgAppBg, mp); container.addView(bgScrim, mp)
 
         val scroll = ScrollView(this)
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(28))
-        }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; val p = dp(this@MainActivity, 16); setPadding(p, p, p, dp(this@MainActivity, 28)) }
 
-        // === HERO BANNER COM IMAGEM ===
         val bannerBox = FrameLayout(this).apply {
-            background = cardDrawable("#0B132B", "#00E5FF")
-            setPadding(dp(1), dp(1), dp(1), dp(1))
-            outlineProvider = ViewOutlineProvider.BACKGROUND
-            clipToOutline = true
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(175)
-            ).apply {
-                setMargins(0, 0, 0, dp(12))
-            }
+            background = boxBg(this@MainActivity, "#0B132B", "#00E5FF")
+            val p = dp(this@MainActivity, 1); setPadding(p, p, p, p)
+            outlineProvider = ViewOutlineProvider.BACKGROUND; clipToOutline = true
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(this@MainActivity, 175)).apply { setMargins(0, 0, 0, dp(this@MainActivity, 12)) }
         }
+        imgBanner = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+        bannerBox.addView(imgBanner, mp)
+        bannerBox.addView(View(this).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.parseColor("#1A000000"), Color.parseColor("#E6070B14")))
+        }, mp)
 
-        imgBanner = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
+        val overlay = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.BOTTOM; val p = dp(this@MainActivity, 14); setPadding(p, dp(this@MainActivity, 12), p, dp(this@MainActivity, 12)) }
+        overlay.addView(TextView(this).apply { text = "⚡ RAIKIRI VORTEX PRO"; textSize = 21f; setTypeface(null, Typeface.BOLD); setTextColor(Color.parseColor("#00E5FF")) })
+        overlay.addView(TextView(this).apply { text = "Hz • Resolução • Ping DNS • Game Booster"; textSize = 12f; setTextColor(Color.parseColor("#E2E8F0")); setPadding(0, dp(this@MainActivity, 2), 0, dp(this@MainActivity, 10)) })
+
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val btnPick = makePill(this, "🖼️ Trocar Foto", "#B30F172A", "#00E5FF", Color.WHITE) { openGallery() }
+        btnToggleBg = makePill(this, "🌄 Fundo: OFF", "#B30F172A", "#94A3B8", Color.parseColor("#E2E8F0")) {
+            val p = getSharedPreferences(PREFS, MODE_PRIVATE)
+            p.edit().putBoolean(KEY_BG, !p.getBoolean(KEY_BG, false)).apply()
+            applyBanner()
         }
-        bannerBox.addView(imgBanner, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.MATCH_PARENT
-        ))
+        btnResetPhoto = makePill(this, "↺ Padrão", "#B31F1219", "#F43F5E", Color.parseColor("#FDA4AF")) {
+            File(filesDir, IMG_FILE).delete(); applyBanner(); log("↺ Imagem padrão restaurada.")
+        }.apply { visibility = View.GONE }
+        row.addView(btnPick); row.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(this@MainActivity, 8), 1) })
+        row.addView(btnToggleBg); row.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(this@MainActivity, 8), 1) }); row.addView(btnResetPhoto)
+        overlay.addView(row); bannerBox.addView(overlay, mp); root.addView(bannerBox)
 
-        val bannerGradient = View(this).apply {
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.parseColor("#1A000000"), Color.parseColor("#E6070B14"))
+        val stCard = makeCard(this, "#D9111827", "#1E293B")
+        txtStatus = TextView(this).apply { textSize = 14.5f; setTypeface(null, Typeface.BOLD) }
+        txtScreenInfo = TextView(this).apply { textSize = 12.5f; setTextColor(Color.parseColor("#38BDF8")); setPadding(0, dp(this@MainActivity, 4), 0, dp(this@MainActivity, 2)) }
+        txtTelemetry = TextView(this).apply { textSize = 12.5f; setTextColor(Color.parseColor("#34D399")); setPadding(0, dp(this@MainActivity, 2), 0, dp(this@MainActivity, 8)); setOnClickListener { updateLabels() } }
+        btnAuth = makeBtn(this, "Conectar / Autorizar Shizuku", "#0284C7", Color.WHITE) { requestShizukuPermission() }
+        stCard.addView(txtStatus); stCard.addView(txtScreenInfo); stCard.addView(txtTelemetry); stCard.addView(btnAuth)
+        root.addView(stCard, makeMb(this, 12))
+
+        val mCard = makeCard(this, "#D90F1D2E", "#00FF9D")
+        mCard.addView(makeSec(this, "🎮 SELECIONAR JOGO OU APP ALVO"))
+        gameSpinner = Spinner(this).apply { background = btnBg(this@MainActivity, "#1E293B"); setPadding(dp(this@MainActivity, 10), dp(this@MainActivity, 8), dp(this@MainActivity, 10), dp(this@MainActivity, 8)) }
+        mCard.addView(gameSpinner, makeMb(this, 10))
+        mCard.addView(makeBtn(this, "⚡ MODO RAIKIRI EXTREME (1 CLIQUE)", "#00FF9D", Color.BLACK) {
+            val idx = gameSpinner.selectedItemPosition; val hz = maxHz.toInt().toString(); val (w75, h75, d75) = calcRes(0.75f)
+            val cmds = mutableListOf(
+                "settings put system peak_refresh_rate $hz", "settings put system min_refresh_rate $hz", "settings put secure user_refresh_rate $hz",
+                "wm size ${w75}x${h75}", "wm density $d75", "cmd power set-fixed-performance-mode-enabled true",
+                "settings put global window_animation_scale 0.5", "settings put global transition_animation_scale 0.5", "settings put global animator_duration_scale 0.5",
+                "settings put system pointer_speed 7", "settings put global private_dns_mode hostname", "settings put global private_dns_specifier one.one.one.one",
+                "settings put global wifi_sleep_policy 2", "settings put global cached_apps_freezer enabled", "am kill-all", "pm trim-caches 999999999999"
             )
-        }
-        bannerBox.addView(bannerGradient, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.MATCH_PARENT
-        ))
-
-        val bannerOverlay = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.BOTTOM
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-        }
-        bannerOverlay.addView(TextView(this).apply {
-            text = "⚡ RAIKIRI VORTEX PRO"
-            textSize = 21f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#00E5FF"))
-        })
-        bannerOverlay.addView(TextView(this).apply {
-            text = "Hz • Resolução • Ping DNS • Game Booster"
-            textSize = 12f
-            setTextColor(Color.parseColor("#E2E8F0"))
-            setPadding(0, dp(2), 0, dp(10))
-        })
-
-        val photoControls = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        val btnPickPhoto = TextView(this).apply {
-            text = "🖼️ Trocar Foto"
-            textSize = 12f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            background = pillDrawable("#B30F172A", "#00E5FF")
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            setOnClickListener { openGalleryPicker() }
-        }
-        btnToggleBg = TextView(this).apply {
-            text = "🌄 Fundo: OFF"
-            textSize = 12f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#E2E8F0"))
-            background = pillDrawable("#B30F172A", "#94A3B8")
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            setOnClickListener {
-                val prefs = getSharedPreferences(PREF_NAME, MODE_PRIVATE)
-                val next = !prefs.getBoolean(KEY_USE_BG, false)
-                prefs.edit().putBoolean(KEY_USE_BG, next).apply()
-                applyCustomOrDefaultBanner()
+            if (idx in appPackages.indices) {
+                val p = appPackages[idx]
+                cmds.addAll(listOf("cmd game mode performance $p", "cmd game set --downscale 0.75 --fps $hz $p",
+                    "dumpsys deviceidle whitelist +$p", "am set-standby-bucket $p active", "cmd appops set $p RUN_IN_BACKGROUND allow", "cmd package compile -m speed-profile -f $p"))
             }
-        }
-        btnResetPhoto = TextView(this).apply {
-            text = "↺ Padrão"
-            textSize = 12f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#FDA4AF"))
-            background = pillDrawable("#B31F1219", "#F43F5E")
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            visibility = View.GONE
-            setOnClickListener {
-                File(filesDir, CUSTOM_IMG_NAME).delete()
-                applyCustomOrDefaultBanner()
-                log("↺ Imagem padrão restaurada.")
+            runBatch("Modo Raikiri Extreme", cmds) { refreshDisplayFromShell() }
+        })
+        mCard.addView(makeSp(this, 8))
+        mCard.addView(makeBtn(this, "▶ Abrir Jogo Selecionado Agora", "#059669", Color.WHITE) {
+            val idx = gameSpinner.selectedItemPosition
+            if (idx in appPackages.indices) {
+                val l = packageManager.getLaunchIntentForPackage(appPackages[idx])
+                if (l != null) startActivity(l) else log("⚠️ Não foi possível abrir.")
             }
-        }
-        photoControls.addView(btnPickPhoto)
-        photoControls.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(8), 1) })
-        photoControls.addView(btnToggleBg)
-        photoControls.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(8), 1) })
-        photoControls.addView(btnResetPhoto)
+        })
+        root.addView(mCard, makeMb(this, 12))
 
-        bannerOverlay.addView(photoControls)
-        bannerBox.addView(bannerOverlay, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_P
+        val rCard = makeCard(this, "#D9111827", "#A855F7")
+        rCard.addView(makeSec(this, "📐 REDUZIR RESOLUÇÃO (FPS BOOST NA GPU)"))
+        rCard.addView(makeBtn(this, "🎮 Só no Jogo Selecionado (70% - Android 12+)", "#A855F7", Color.WHITE) {
+            val idx = gameSpinner.selectedItemPosition
+            if (idx in appPackages.indices) {
+                val p = appPackages[idx]; val hz = maxHz.toInt().toString()
+                runBatch("Reduzindo resolução no jogo", listOf("cmd game mode performance $p", "cmd game set --downscale 0.7 --fps $hz $p", "device_config put game_overlay $p mode=2,downscaleFactor=0.7,fps=$hz"))
+            } else log("⚠️ Selecione um jogo primeiro.")
+        })
+        rCard.addView(makeSp(this, 8))
+        btnRes75 = makeBtn(this, "🎯 Tela 75%", "#9333EA", Color.WHITE) { val (w, h, d) = calcRes(0.75f); runBatch("Tela 75%", listOf("wm size ${w}x${h}", "wm density $d")) { refreshDisplayFromShell() } }
+        rCard.addView(btnRes75); rCard.addView(makeSp(this, 8))
+        btnRes60 = makeBtn(this, "🔥 Tela 60%", "#7E22CE", Color.WHITE) { val (w, h, d) = calcRes(0.60f); runBatch("Tela 60%", listOf("wm size ${w}x${h}", "wm density $d")) { refreshDisplayFromShell() } }
+        rCard.addView(btnRes60); rCard.addView(makeSp(this, 8))
+        rCard.addView(makeBtn(this, "↩️ Restaurar Resolução & DPI Original", "#334155", Color.WHITE) {
+            val cmds = mutableListOf("wm size reset", "wm density reset")
+            val idx = gameSpinner.selectedItemPosition
+            if (idx in appPackages.indices) { cmds.add("cmd game reset ${appPackages[idx]}"); cmds.add("device_config delete game_overlay ${appPackages[idx]}") }
+            runBatch("Restaurando resolução", cmds) { refreshDisplayFromShell() }
+        })
+        root.addView(rCard, makeMb(this, 12))
+
+        val hCard = makeCard(this, "#D9111827", "#00E5FF")
+        hCard.addView(makeSec(this, "🖥️ Hz MÁXIMO + TOQUE + PING BOOSTER"))
+        hCard.addView(makeBtn(this, "🚀 Cravar no Máximo (${maxHz.toInt()}Hz Constante)", "#00B4D8", Color.BLACK) {
+            val hz = maxHz.toInt().toString()
+            runBatch("Travando ${hz}Hz", listOf("settings put system peak_refresh_rate $hz", "settings put system min_refresh_rate $hz", "settings put secure user_refresh_rate $hz")) { refreshDisplayFromShell() }
+        })
+        if (maxHz > 95f) {
+            hCard.addView(makeSp(this, 8))
+            hCard.addView(makeBtn(this, "⚡ Travar em 90Hz (FPS + Menos Calor)", "#0284C7", Color.WHITE) {
+                runBatch("Travando 90Hz", listOf("settings put system peak_refresh_rate 90", "settings put system min_refresh_rate 90", "settings put secure user_refresh_rate 90")) { refreshDisplayFromShell() }
+            })
+        }
+        hCard.addView(makeSp(this, 8))
+        hCard.addView(makeBtn(this, "🌐 DNS Gamer 1.1.1.1 + Wi-Fi Baixo Ping", "#0EA5E9", Color.BLACK) {
+            runBatch("Otimizando rede", listOf("settings put global private_dns_mode hostname", "settings put global private_dns_specifier one.one.one.one", "settings put global wifi_sleep_policy 2", "cmd wifi set-low-latency-mode enabled"))
+        })
+        hCard.addView(makeSp(this, 8))
+        hCard.addView(makeBtn(this, "👆 Acelerar Toque & Resposta da Tela", "#0369A1", Color.WHITE) {
+            runBatch("Otimizando toque", listOf("settings put system pointer_speed 7", "settings put secure long_press_timeout 200", "settings put secure multi_press_timeout 200"))
+        })
+        root.addView(hCard, makeMb(this, 12))
+
+        val bCard = makeCard(this, "#D9111827", "#F59E0B")
+        bCard.addView(makeSec(this, "🔥 BOOSTER AVANÇADO (CPU + RAM + BATERIA)"))
+        bCard.addView(makeBtn(this, "⚡ Compilar Jogo (Speed) + Sem Limite Bateria", "#F59E0B", Color.BLACK) {
+            val idx = gameSpinner.selectedItemPosition
+            if (idx in appPackages.indices) {
+                val p = appPackages[idx]
+                runBatch("Compilando ${appLabels[idx]}", listOf("cmd game mode performance $p", "dumpsys deviceidle whitelist +$p", "am set-standby-bucket $p active", "cmd appops set $p RUN_IN_BACKGROUND allow", "cmd package compile -m speed -f $p"))
+            } else log("⚠️ Selecione um jogo primeiro.")
+        })
+        bCard.addView(makeSp(this, 8))
+        bCard.addView(makeBtn(this, "🧹 Animações 0x + Matar Apps + Limpar Cache", "#475569", Color.WHITE) {
+            runBatch("Limpeza extrema", listOf("settings put global window_animation_scale 0", "settings put global transition_animation_scale 0", "settings put global animator_duration_scale 0", "am kill-all", "pm trim-caches 999999999999"))
+        })
+        bCard.addView(makeSp(this, 8))
+        bCard.addView(makeBtn(this, "🛑 Forçar Parada do App Selecionado", "#B45309", Color.WHITE) {
+            val idx = gameSpinner.selectedItemPosition
+            if (idx in appPackages.indices) runBatch("Fechando ${appLabels[idx]}", listOf("am force-stop ${appPackages[idx]}"))
+        })
+        root.addView(bCard, makeMb(this, 12))
+
+        val xCard = makeCard(this, "#D91F1219", "#F43F5E")
+        xCard.addView(makeSec(this, "🛡️ SEGURANÇA TOTAL (DESFAZER TUDO)"))
+        xCard.addView(makeBtn(this, "↩️ Restaurar Tudo ao Padrão de Fábrica", "#E11D48", Color.WHITE) {
+            val cmds = mutableListOf(
+                "wm size reset", "wm density reset", "cmd power set-fixed-performance-mode-enabled false",
+                "settings put global window_animation_scale 1.0", "settings put global transition_animation_scale 1.0", "settings put global animator_duration_scale 1.0",
+                "settings put system pointer_speed 0", "settings put secure long_press_timeout 400", "settings put global private_dns_mode opportunistic",
+                "cmd wifi set-low-latency-mode disabled", "settings delete system min_refresh_rate", "settings delete system peak_refresh_rate", "settings delete secure user_refresh_rate"
+            )
+          
